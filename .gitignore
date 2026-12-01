@@ -1,0 +1,53 @@
+# SandGraph ignore rules
+# Ignore rules only apply to untracked files.
+
+# ---------- Environment & Local Config ----------
+.env
+.env.local
+AGENTS.md
+.worktrees/
+
+# ---------- Python Build & Caches ----------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.ipynb_checkpoints/
+
+# ---------- Runtime Artifacts & Data ----------
+/outputs/
+/logs/
+/wandb/
+/mlruns/
+/swanlog/
+/artifacts/
+/scratch/
+
+# ---------- Datasets & Models (local / untracked) ----------
+/datasets/
+/models/
+/sandgraph-runtime/
+/tasks/
+/slurm/
+/results*/
+/refine-logs/
+
+# ---------- External Dependencies ----------
+/third_party/
+flash-attention/
+
+# ---------- Local Tools & OS ----------
+sync_remote.sh
+remote_eval.sh
+.DS_Store
+.claude/
+.vscode/
+.omc/
+.omx/
+.planning/
+.pi/

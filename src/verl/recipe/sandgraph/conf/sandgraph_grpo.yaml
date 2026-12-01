@@ -1,0 +1,137 @@
+hydra:
+  searchpath:
+    - file://${oc.env:PWD}/verl/trainer/config
+
+defaults:
+  - ppo_trainer
+  - _self_
+
+data:
+  dataloader_num_workers: 4   # CPU cores / n_gpus_per_node = 40 / 8 = 5
+  return_raw_chat: true
+  shuffle: true
+  val_max_samples: -1   # -1 = full val.parquet = 200
+  reward_fn_key: data_source
+  # Qwen3: false prefills empty <think></think> (short CoT). true/omit depends on model template.
+  # Key must exist here so Hydra CLI can override without '+'.
+  apply_chat_template_kwargs:
+    enable_thinking: false
+
+reward:
+  custom_reward_function:
+    # pkg:// keeps the same module object as apply_sandgraph_recipe (file:// clones miss f1 knobs).
+    path: pkg://recipe.sandgraph.outcome_reward
+    name: compute_score
+
+trainer:
+  rollout_data_dir: recipe/sandgraph/logs/rollout
+  rollout_dump_jsonl: false
+  # Flat predictions dump size (legacy; unused when rollout_predictions_n_groups > 0).
+  rollout_predictions_sample_size: 100
+  # Write {step}_grpo_groups.json with the first N complete prompt groups (no random sample).
+  rollout_predictions_n_groups: 40
+  # Dump on step<=1 and every N steps; <=0 dumps every step.
+  rollout_predictions_dump_freq: 10
+  # Periodic [GPUMem] logs via worker RPC (seconds). 0 = off. Survives mid-step OOM if logs flush.
+  gpu_memory_log_interval_s: 60
+  # With best_ckpt: save_freq>0 and max_actor_ckpt_to_keep=2 retain best + one latest.
+  save_freq: 10
+  test_freq: 50
+  max_actor_ckpt_to_keep: 2
+  val_before_train: true
+  best_ckpt:
+    enabled: true
+    # Sample-weighted overall val EM. Per-dataset curves stay on
+    # val-core/{hotpotqa,musique}/em/mean@1 (EM; same as reward acc).
+    metric_keys: [val-core/em/mean@1]
+    metric_prefix: val-core/
+    metric_suffix: /em/mean@1
+    aggregate: mean
+    greater_is_better: true
+  log_lld_metrics: true
+
+# verl built-in profiler (optional). torch_memory dumps snapshot files at step END only — not real-time.
+# For OOM debugging prefer gpu_memory_log_interval_s + stage [GPUMem] hooks. Enable snapshot via:
+#   global_profiler.tool=torch_memory global_profiler.steps=[1]
+global_profiler:
+  tool: null
+  steps: null
+  save_path: ./logs/mem_profile
+
+recipe:
+  sandgraph:
+    # Passage index parquet (INDEX_PATH). Null → keep process env.
+    # Eval must set this via Hydra: ray workers do not inherit per-dataset shell exports.
+    index_path: null
+    # Dense retrieve HTTP (SEARCH_R1_RETRIEVER_URL). Null → keep process env.
+    retrieve_url: null
+    # Per-expand dense recall
+    retrieve_topk: 5
+    # Outcome r^O (also used as GiGPO terminal outcome)
+    outcome_reward: em         # em | f1
+    answer_metric: em          # synced from outcome_reward → em | token-f1
+    answer_reward_coef: 1.0
+    format_reward_coef: 0.1
+    # AutoRefine-style: cover-EM on union of policy reasonings (excl. verify) when answer_score==0
+    refine_reward_coef: 0.1
+    prune_tool_bonus: 0.1
+    verify_tool_bonus: 0.0
+    # GPGPO = GiGPO skeleton + λ · Ã; process φ when adv_estimator=gpgpo
+    invalid_action_penalty_coef: 1.0
+    gigpo_gamma: 0.95
+    step_process_lambda: 0.5
+    step_advantage_scope: info   # info | anchor
+    phi_alpha: 1.0
+    phi_sim: embed
+    phi_tau: 0.4
+    phi_hinge: true
+    phi_mean_pool: true
+    phi_outcome_gate: true
+    ppr_k: 3
+    f1_shaping_coef: 0.0
+    turn_penalty: 0.0
+    early_stop_prune_parity: true
+    step_reward_mode: incremental_phi
+    igpo_norm_first: false
+    ig_gt_beta: 1.0
+    ig_anchor_beta: 0.5
+    ig_bloat_penalty: 0.015
+    ig_noop_penalty: 0.05
+    ig_failed_pos_gate: 0.5
+  
+# Advantage routing:
+#   algorithm.adv_estimator
+#     gpgpo — A = A_grpo + λ · Ã (GiGPO + process φ on expand)
+#     gigpo — A = A_grpo + λ · Ã (outcome-only GiGPO)
+#   recipe.sandgraph.outcome_reward: em | f1
+#     grpo / rloo / reinforce_plus_plus_baseline / gae / … — verl-native (no λ overlay)
+#   algorithm.grpo_group_scope  (only for group estimators: grpo/rloo/…)
+#     traj — one sample per trajectory, then broadcast to policy steps
+#     step — verl-agent style: every policy-step row enters uid group mean/std
+algorithm:
+  adv_estimator: gpgpo
+  grpo_group_scope: step
+
+actor_rollout_ref:
+  actor:
+    profiler:
+      enable: false
+      all_ranks: true
+  rollout:
+    name: vllm
+    tensor_model_parallel_size: 1
+    temperature: 1.0
+    top_k: -1
+    top_p: 0.95
+    do_sample: true
+    agent:
+      agent_loop_manager_class: recipe.sandgraph.agent_loop_manager.SandGraphGenerationManager
+    multi_turn:
+      enable: true
+      max_turns: 4
+    val_kwargs:
+      temperature: 0
+      top_k: -1
+      top_p: 0.95
+      n: 1
+      do_sample: false

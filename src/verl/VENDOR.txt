@@ -1,0 +1,5 @@
+upstream: https://github.com/verl-project/verl
+commit:   7aed6b230776f963fa09509c10d9c3a767d1102c
+version:  0.8.0.dev
+note:     Copied from third_party/verl (excluding examples/docker/tests/docs).
+          SandGraph extensions live under recipe/sandgraph/.

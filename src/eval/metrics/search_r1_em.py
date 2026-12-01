@@ -1,0 +1,216 @@
+# Copyright 2024 Bytedance Ltd. and/or its affiliates
+# Copyright 2023-2024 SGLang Team
+# Copyright 2025 Search-R1 Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Adapted from https://github.com/PeterGriffinJin/Search-R1/blob/main/verl/utils/reward_score/qa_em.py
+
+import random
+import re
+import string
+from collections import Counter
+
+
+def normalize_answer(s):
+    def remove_articles(text):
+        return re.sub(r"\b(a|an|the)\b", " ", text)
+
+    def white_space_fix(text):
+        return " ".join(text.split())
+
+    def remove_punc(text):
+        exclude = set(string.punctuation)
+        return "".join(ch for ch in text if ch not in exclude)
+
+    def lower(text):
+        return text.lower()
+
+    return white_space_fix(remove_articles(remove_punc(lower(s))))
+
+
+def compute_token_f1(prediction: str, ground_truth: str) -> float:
+    """Token-level F1 after :func:`normalize_answer` (SQuAD / Search-R1 style).
+
+    Multiset overlap via ``Counter`` intersection. Used by retrieval soft metrics.
+    For answer scoring (HotpotQA / AutoRefine / ReSearch), prefer
+    :func:`compute_answer_f1`, which also applies the yes/no/noanswer rule.
+    """
+    pred_tokens = normalize_answer(prediction).split()
+    gt_tokens = normalize_answer(ground_truth).split()
+    if not pred_tokens or not gt_tokens:
+        return 0.0
+    common = Counter(pred_tokens) & Counter(gt_tokens)
+    num_common = sum(common.values())
+    if num_common == 0:
+        return 0.0
+    precision = num_common / len(pred_tokens)
+    recall = num_common / len(gt_tokens)
+    return 2 * precision * recall / (precision + recall)
+
+
+def compute_answer_f1(prediction: str, ground_truths: str | list[str]) -> float:
+    """Answer token-F1 aligned with AutoRefine / ReSearch / HotpotQA eval.
+
+    - ``normalize_answer`` (same as EM)
+    - yes / no / noanswer mismatch on either side → skip that gold
+    - multiset token F1; ``max`` over gold aliases
+    - empty–empty after normalize yields 0.0 (same as AutoRefine ``compute_f1_scores``)
+    """
+    if isinstance(ground_truths, str):
+        golds = [ground_truths]
+    else:
+        golds = list(ground_truths)
+    best = 0.0
+    for ground_truth in golds:
+        normalized_prediction = normalize_answer(prediction)
+        normalized_ground_truth = normalize_answer(str(ground_truth))
+        if (
+            normalized_prediction in {"yes", "no", "noanswer"}
+            and normalized_prediction != normalized_ground_truth
+        ):
+            continue
+        if (
+            normalized_ground_truth in {"yes", "no", "noanswer"}
+            and normalized_prediction != normalized_ground_truth
+        ):
+            continue
+        prediction_tokens = normalized_prediction.split()
+        ground_truth_tokens = normalized_ground_truth.split()
+        common = Counter(prediction_tokens) & Counter(ground_truth_tokens)
+        num_same = sum(common.values())
+        if num_same == 0:
+            continue
+        precision = num_same / len(prediction_tokens)
+        recall = num_same / len(ground_truth_tokens)
+        f1 = (2 * precision * recall) / (precision + recall)
+        best = max(best, f1)
+    return float(best)
+
+
+def em_check(prediction, golden_answers):
+    if isinstance(golden_answers, str):
+        golden_answers = [golden_answers]
+    normalized_prediction = normalize_answer(prediction)
+    score = 0
+    for golden_answer in golden_answers:
+        golden_answer = normalize_answer(golden_answer)
+        if golden_answer == normalized_prediction:
+            score = 1
+            break
+    return score
+
+
+def subem_check(prediction, golden_answers):
+    if isinstance(golden_answers, str):
+        golden_answers = [golden_answers]
+    normalized_prediction = normalize_answer(prediction)
+    score = 0
+    for golden_answer in golden_answers:
+        golden_answer = normalize_answer(golden_answer)
+        if golden_answer in normalized_prediction:
+            score = 1
+            break
+    return score
+
+
+def extract_solution(solution_str):
+    """Extract the equation from the solution string."""
+    # Remove everything before the first "Assistant:"
+    # if "Assistant:" in solution_str:
+    #     solution_str = solution_str.split("Assistant:", 1)[1]
+    # elif "<|im_start|>assistant" in solution_str:
+    #     solution_str = solution_str.split("<|im_start|>assistant", 1)[1]
+    # else:
+    #     return None
+    # solution_str = solution_str.split('\n')[-1]
+
+    answer_pattern = r"<answer>(.*?)</answer>"
+    match = re.finditer(answer_pattern, solution_str, re.DOTALL)
+    matches = list(match)
+
+    # If there are 0  matches, return None
+    if len(matches) < 1:
+        return None
+
+    # If there are 2 or more matches, return the last one
+    return matches[-1].group(1).strip()
+
+
+def count_answer_tags(text):
+    opening_tags = text.count("<answer>")
+    closing_tags = text.count("</answer>")
+
+    return opening_tags, closing_tags
+
+
+def compute_score(solution_str, ground_truth, method="strict", format_score=0.0, score=1.0):
+    """The scoring function for exact match (EM).
+
+    Args:
+        solution_str: the solution text
+        ground_truth: the ground truth
+        method: the method to extract the solution, choices are 'strict' and 'flexible'
+        format_score: the score for the format
+        score: the score for the correct answer
+    """
+    answer = extract_solution(solution_str=solution_str)
+    open_count, close_count = count_answer_tags(solution_str)
+    do_print = random.randint(1, 64) == 1
+
+    if do_print:
+        print("--------------------------------")
+        print(f"Golden answers: {ground_truth['target']}")
+        if answer is not None:
+            print(f"Extracted answer is not None: {answer}")
+        else:
+            print("Extracted answer: None!")
+        print(f"Solution string: {solution_str}")
+
+    if answer is None:
+        return 0
+    else:
+        if em_check(answer, ground_truth["target"]):
+            if open_count > 10 or close_count > 10:  # prevent output a lot of </answer>
+                score = score / 4
+                return score
+            return score
+        else:
+            return format_score
+
+
+def compute_score_subem(solution_str, ground_truth, method="strict", format_score=0.0, score=1.0):
+    """The scoring function for substring exact match (EM).
+
+    Args:
+        solution_str: the solution text
+        ground_truth: the ground truth
+        method: the method to extract the solution, choices are 'strict' and 'flexible'
+        format_score: the score for the format
+        score: the score for the correct answer
+    """
+    answer = extract_solution(solution_str=solution_str)
+    do_print = random.randint(1, 64) == 1
+
+    if do_print:
+        print("--------------------------------")
+        print(f"Golden answers: {ground_truth['target']}")
+        print(f"Extracted answer: {answer}")
+        print(f"Solution string: {solution_str}")
+
+    if answer is None:
+        return 0
+    else:
+        if subem_check(answer, ground_truth["target"]):
+            return score
+        else:
+            return format_score

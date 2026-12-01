@@ -1,0 +1,57 @@
+hydra:
+  searchpath:
+    - file://${oc.env:PWD}/verl/trainer/config
+
+defaults:
+  - sft_trainer_engine
+  - _self_
+
+data:
+  train_batch_size: 64
+  micro_batch_size_per_gpu: 2
+  max_token_len_per_gpu: 8192
+  use_dynamic_bsz: true
+  max_length: 8192
+  truncation: right
+  pad_mode: no_padding
+  messages_key: messages
+  enable_thinking_default: false
+  ignore_input_ids_mismatch: true
+  num_workers: 4
+  apply_chat_template_kwargs:
+    enable_thinking: false
+  custom_cls:
+    path: null
+    name: null
+
+model:
+  lora_rank: 32
+  lora_alpha: 64
+  target_modules: all-linear
+  enable_gradient_checkpointing: true
+  use_remove_padding: true
+
+optim:
+  lr: 1.0e-4
+  lr_scheduler_type: cosine
+  lr_warmup_steps_ratio: 0.05
+  min_lr_ratio: 0.1
+  weight_decay: 0.01
+
+engine:
+  param_offload: false
+  optimizer_offload: false
+
+trainer:
+  total_epochs: 1
+  total_training_steps: null
+  save_freq: -1
+  test_freq: -1
+  max_ckpt_to_keep: 1
+  resume_mode: disable
+  logger:
+    - console
+    - wandb
+  project_name: sandgraph-grpo
+  experiment_name: sandgraph-rft-sft-qwen3-1.7b-lora32
+  log_lld_metrics: true
